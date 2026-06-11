@@ -1,0 +1,136 @@
+import { useState, useEffect } from 'react'
+import { bitable } from '@lark-base-open/js-sdk'
+import './App.css'
+
+// ===== 你的字段名（和表格里完全一致）=====
+const F = {
+  style: '识别款式编码',
+  color: '颜色',
+  size: '规格',
+  finalCode: '最终商品编码',
+  barcode: '条形码',
+  name: '商品名称',
+}
+// 商品信息表里的字段名
+const P = {
+  style: '款式编码',
+  color: '颜色',
+  size: '规格',
+  code: '商品编码',
+  name: '商品名称',
+}
+const PRODUCT_TABLE = '商品信息表'
+
+// 把单元格值转成纯文本
+function toText(v) {
+  if (v == null) return ''
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) return v.map(toText).join('')
+  if (typeof v === 'object') return v.text || v.name || ''
+  return String(v)
+}
+
+function App() {
+  const [styleCode, setStyleCode] = useState('')
+  const [skus, setSkus] = useState([])
+  const [msg, setMsg] = useState('点开一行，扫码认款后这里会显示该款的颜色规格')
+  const [loading, setLoading] = useState(false)
+  const [activeRecord, setActiveRecord] = useState(null)
+  const [activeTable, setActiveTable] = useState(null)
+
+  // 监听当前选中的行
+  useEffect(() => {
+    const off = bitable.base.onSelectionChange(async () => {
+      try {
+        const sel = await bitable.base.getSelection()
+        if (!sel.tableId || !sel.recordId) return
+        const table = await bitable.base.getTableById(sel.tableId)
+        setActiveTable(table)
+        setActiveRecord(sel.recordId)
+        const styleField = await table.getFieldByName(F.style)
+        const sc = toText(await styleField.getValue(sel.recordId))
+        setStyleCode(sc)
+        if (sc) loadSkus(sc)
+        else { setSkus([]); setMsg('当前行还没有识别款式编码，请先扫码') }
+      } catch (e) {
+        setMsg('读取当前行失败：' + e.message)
+      }
+    })
+    return () => off()
+  }, [])
+
+  // 根据款式编码，从商品信息表查出该款所有颜色规格
+  async function loadSkus(sc) {
+    setLoading(true); setMsg('正在查找 ' + sc + ' 的颜色规格…')
+    try {
+      const pt = await bitable.base.getTableByName(PRODUCT_TABLE)
+      const styleF = await pt.getFieldByName(P.style)
+      const colorF = await pt.getFieldByName(P.color)
+      const sizeF = await pt.getFieldByName(P.size)
+      const codeF = await pt.getFieldByName(P.code)
+      const nameF = await pt.getFieldByName(P.name)
+      const { recordIds } = await pt.getRecords({ pageSize: 5000 })
+      const list = []
+      for (const rid of recordIds) {
+        const s = toText(await styleF.getValue(rid))
+        if (s !== sc) continue
+        list.push({
+          color: toText(await colorF.getValue(rid)),
+          size: toText(await sizeF.getValue(rid)),
+          code: toText(await codeF.getValue(rid)),
+          name: toText(await nameF.getValue(rid)),
+        })
+      }
+      setSkus(list)
+      setMsg(list.length ? `共 ${list.length} 个颜色规格，点一个：` : '没找到该款的颜色规格')
+    } catch (e) {
+      setMsg('查找失败：' + e.message)
+    }
+    setLoading(false)
+  }
+
+  // 点某个颜色规格 → 写回当前行
+  async function pick(sku) {
+    if (!activeTable || !activeRecord) return
+    try {
+      setMsg('正在写入…')
+      await activeTable.setCellValue((await activeTable.getFieldByName(F.color)).id, activeRecord, sku.color)
+      await activeTable.setCellValue((await activeTable.getFieldByName(F.size)).id, activeRecord, sku.size)
+      await activeTable.setCellValue((await activeTable.getFieldByName(F.finalCode)).id, activeRecord, sku.code)
+      await activeTable.setCellValue((await activeTable.getFieldByName(F.barcode)).id, activeRecord, sku.code)
+      await activeTable.setCellValue((await activeTable.getFieldByName(F.name)).id, activeRecord, sku.name)
+      setMsg(`✅ 已选 ${sku.color}/${sku.size}，商品编码 ${sku.code}`)
+    } catch (e) {
+      setMsg('写入失败：' + e.message)
+    }
+  }
+
+  return (
+    <div style={{ padding: 16, fontFamily: 'system-ui', maxWidth: 480 }}>
+      <h2 style={{ fontSize: 18, marginBottom: 8 }}>扫码选款</h2>
+      <div style={{ fontSize: 13, color: '#666', marginBottom: 4 }}>
+        当前款：<b>{styleCode || '（未识别）'}</b>
+      </div>
+      <div style={{ fontSize: 13, color: '#1456f0', marginBottom: 12 }}>{msg}</div>
+
+      {loading && <div>加载中…</div>}
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        {skus.map((sku, i) => (
+          <button
+            key={i}
+            onClick={() => pick(sku)}
+            style={{
+              padding: '10px 14px', borderRadius: 10, border: '1px solid #ddd',
+              background: '#fff', cursor: 'pointer', fontSize: 14,
+            }}
+          >
+            {sku.color} / {sku.size}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export default App
